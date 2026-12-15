@@ -22,8 +22,8 @@ class Store:
         self.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS messages (
-              id TEXT PRIMARY KEY, to_addr TEXT, subject TEXT, body TEXT,
-              kind TEXT, status TEXT, attempts INTEGER DEFAULT 0,
+              id TEXT PRIMARY KEY, to_addr TEXT, subject TEXT, body TEXT, html TEXT,
+              source TEXT, template TEXT, dedupe_key TEXT UNIQUE, kind TEXT, status TEXT, attempts INTEGER DEFAULT 0,
               last_error TEXT, updated_at REAL);
             CREATE INDEX IF NOT EXISTS idx_status_time ON messages(status, updated_at);
             CREATE TABLE IF NOT EXISTS suppression (
@@ -31,14 +31,20 @@ class Store:
             """
         )
 
-    def create(self, to, subject, body, kind="transactional"):
+    def create(self, to, subject, body, kind="transactional", html=None,
+               source=None, template=None, dedupe_key=None):
+        """Returns (id, created). Same dedupe_key twice -> existing id, created=False."""
+        if dedupe_key:
+            row = self.db.execute("SELECT id FROM messages WHERE dedupe_key=?", (dedupe_key,)).fetchone()
+            if row:
+                return row["id"], False
         mid = uuid.uuid4().hex  # OUR id: used as SES idempotency key / Message-ID
         self.db.execute(
-            "INSERT INTO messages VALUES (?,?,?,?,?,?,0,NULL,?)",
-            (mid, to, subject, body, kind, "queued", self.clock.now()),
+            "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,0,NULL,?)",
+            (mid, to, subject, body, html, source, template, dedupe_key, kind, "queued", self.clock.now()),
         )
         self.db.commit()
-        return mid
+        return mid, True
 
     def get(self, mid):
         return self.db.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
@@ -68,6 +74,13 @@ class Store:
     def counts(self):
         rows = self.db.execute("SELECT status, COUNT(*) c FROM messages GROUP BY status")
         return {r["status"]: r["c"] for r in rows}
+
+    def counts_by_source(self):
+        rows = self.db.execute("SELECT source, status, COUNT(*) c FROM messages GROUP BY source, status")
+        out = {}
+        for r in rows:
+            out.setdefault(r["source"], {})[r["status"]] = r["c"]
+        return out
 
     def suppress(self, addr, reason):
         self.db.execute(

@@ -3,18 +3,26 @@ import os
 import sys
 import time
 
-import redis
-
 from .api import serve
 from .clock import Clock
-from .queue import RedisQueue
+from .queue import RabbitQueue
 from .store import Store
 from .system import System
 
 
+def connect_with_retry():
+    url = os.environ.get("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/%2F")
+    for _ in range(30):                      # broker may still be starting
+        try:
+            return RabbitQueue(url)
+        except Exception:
+            time.sleep(2)
+    raise SystemExit("cannot reach RabbitMQ")
+
+
 def main(role):
     clock = Clock()
-    queue = RedisQueue(redis.Redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True))
+    queue = connect_with_retry()
     store = Store(clock, os.environ.get("DB_PATH", "/data/email.db"))
     if role == "api":
         return serve(store, queue, int(os.environ.get("PORT", "8000")))

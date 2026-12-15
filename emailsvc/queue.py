@@ -1,12 +1,13 @@
-"""Job queues. Same interface, two backends: in-memory (tests/demo) and Redis.
+"""Broker. Same interface, two backends: in-memory (tests/demo) and RabbitMQ.
 
 Three structures:
-  main queue     jobs ready to run now        (Redis LIST)
-  delayed set    jobs to run at a later time  (Redis ZSET, score = due time)
-  dead letters   jobs that ran out of retries (Redis LIST)
+  main queue     jobs ready to run now         (RabbitMQ queue  email.jobs)
+  delayed jobs   retries and status checks     (RabbitMQ wait queue with TTL,
+                 that must run later            dead-letters back into email.jobs)
+  dead letters   jobs that ran out of retries  (RabbitMQ queue  email.dlq)
 """
 import json
-import uuid
+import time
 
 
 class MemoryQueue:
@@ -39,39 +40,61 @@ class MemoryQueue:
         return list(self.dead)
 
 
-class RedisQueue:
-    def __init__(self, client, prefix="email"):
-        self.r = client
-        self.k_main = f"{prefix}:queue"
-        self.k_delayed = f"{prefix}:delayed"
-        self.k_dead = f"{prefix}:dlq"
+class RabbitQueue:
+    """RabbitMQ backend (pika). Delay trick: publish to `email.wait` with a
+    per-message TTL; when it expires RabbitMQ dead-letters it into `email.jobs`.
+    (Production alternative: the rabbitmq-delayed-message-exchange plugin.
+    Caveat of per-message TTL: a long delay at the head of the wait queue
+    blocks shorter ones behind it. Fine for this demo.)"""
+
+    def __init__(self, url="amqp://guest:guest@localhost:5672/%2F", prefix="email"):
+        import pika
+        self.pika = pika
+        self.conn = pika.BlockingConnection(pika.URLParameters(url))
+        self.ch = self.conn.channel()
+        self.q_main, self.q_wait, self.q_dead = f"{prefix}.jobs", f"{prefix}.wait", f"{prefix}.dlq"
+        self.ch.queue_declare(self.q_main, durable=True)
+        self.ch.queue_declare(self.q_dead, durable=True)
+        self.ch.queue_declare(self.q_wait, durable=True, arguments={
+            "x-dead-letter-exchange": "",              # default exchange
+            "x-dead-letter-routing-key": self.q_main,  # expired -> back to jobs
+        })
+
+    def _publish(self, queue, job, **props):
+        self.ch.basic_publish(
+            "", queue, json.dumps(job).encode(),
+            properties=self.pika.BasicProperties(delivery_mode=2, **props))  # persistent
 
     def push(self, job):
-        self.r.rpush(self.k_main, json.dumps(job))
+        self._publish(self.q_main, job)
 
     def pop(self):
-        raw = self.r.lpop(self.k_main)
-        return json.loads(raw) if raw else None
+        # NOTE: acked on receive (simple). A real worker acks after processing;
+        # the sweeper repairs anything lost in a crash (see README).
+        method, _, body = self.ch.basic_get(self.q_main, auto_ack=True)
+        return json.loads(body) if method else None
 
     def push_delayed(self, job, due):
-        # nonce keeps two identical jobs from collapsing into one ZSET member
-        self.r.zadd(self.k_delayed, {json.dumps({**job, "_n": uuid.uuid4().hex}): due})
+        ttl_ms = max(0, int((due - time.time()) * 1000))
+        self._publish(self.q_wait, job, expiration=str(ttl_ms))
 
     def pop_due(self, now):
-        out = []
-        for raw in self.r.zrangebyscore(self.k_delayed, "-inf", now):
-            if self.r.zrem(self.k_delayed, raw):  # only one worker wins the claim
-                job = json.loads(raw)
-                job.pop("_n", None)
-                out.append(job)
-        return out
+        return []          # RabbitMQ moves expired jobs itself
 
     def next_due(self):
-        first = self.r.zrange(self.k_delayed, 0, 0, withscores=True)
-        return first[0][1] if first else None
+        return None
 
     def push_dead(self, job):
-        self.r.rpush(self.k_dead, json.dumps(job))
+        self._publish(self.q_dead, job)
 
     def dead_jobs(self):
-        return [json.loads(x) for x in self.r.lrange(self.k_dead, 0, -1)]
+        out, last = [], None
+        while True:
+            method, _, body = self.ch.basic_get(self.q_dead, auto_ack=False)
+            if not method:
+                break
+            out.append(json.loads(body))
+            last = method.delivery_tag
+        if last is not None:
+            self.ch.basic_nack(last, multiple=True, requeue=True)  # leave them in the DLQ
+        return out

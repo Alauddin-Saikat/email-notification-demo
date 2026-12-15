@@ -32,7 +32,7 @@ class FakeSES:
         'timeout_lost' | 'ok'. Each send call consumes one."""
         self._script.extend(faults)
 
-    def send(self, message_id, to, subject, body):
+    def send(self, message_id, to, subject, body, html=None):
         fault = self._script.pop(0) if self._script else "ok"
         if fault == "throttle":
             self.throttle_errors += 1

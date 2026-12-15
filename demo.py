@@ -1,19 +1,42 @@
 """Run the failure stories from the interview, one by one.
 
     python demo.py            # all scenarios
-    python demo.py burst      # one scenario: burst | outage | timeout | bounce | dlq | crash
+    python demo.py burst      # one scenario: services | burst | outage | timeout | bounce | dlq | crash
 
 Time is simulated (SimClock), so 10 minutes of waiting takes milliseconds.
 """
 import sys
 
 from emailsvc.system import System
+from services.auth_service import AuthService
+from services.billing_service import BillingService
+from services.orders_service import OrdersService
 
 BAR = "=" * 70
 
 
 def title(t, note):
     print(f"\n{BAR}\n{t}\n  {note}\n{BAR}")
+
+
+def services():
+    title("0. MICROSERVICES use the email service through the broker",
+          "Auth, Billing, Orders only publish a request (template + data). Email service does the rest.")
+    s = System(log=print)
+    auth = AuthService(s.client("auth-service"))
+    billing = BillingService(s.client("billing-service"))
+    orders = OrdersService(s.client("orders-service"))
+    auth.register(1, "Ann", "ann@example.com")
+    billing.issue_invoice("INV-1042", "Bob", "bob@example.com", "$250.00", "30 Dec")
+    billing.issue_invoice("INV-1042", "Bob", "bob@example.com", "$250.00", "30 Dec")  # caller retry
+    orders.mark_shipped("A-77", "Cy", "cy@example.com")
+    orders.send_promo("dee@example.com")                                              # bad template
+    s.run()
+    print("per service:", s.store.counts_by_source())
+    print("rejected requests:", [(j["source"], j["error"]) for j in s.queue.dead_jobs()])
+    row = s.store.db.execute("SELECT subject FROM messages WHERE template='invoice'").fetchone()
+    print("rendered subject:", row["subject"], "| invoice emails sent:",
+          len([1 for _ in s.ses.delivered]) - 2)
 
 
 def burst():
@@ -87,7 +110,7 @@ def crash():
     print("result:", s.store.counts(), "| delivered once:", s.ses.delivered.count(mid) == 1)
 
 
-SCENARIOS = dict(burst=burst, outage=outage, timeout=timeout, bounce=bounce, dlq=dlq, crash=crash)
+SCENARIOS = dict(services=services, burst=burst, outage=outage, timeout=timeout, bounce=bounce, dlq=dlq, crash=crash)
 
 if __name__ == "__main__":
     pick = sys.argv[1] if len(sys.argv) > 1 else "all"

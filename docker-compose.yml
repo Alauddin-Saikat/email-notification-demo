@@ -1,17 +1,24 @@
 # docker compose up --build
-# then:  curl -XPOST localhost:8000/send -d '{"to":"a@example.com","subject":"Hi"}'
+# RabbitMQ UI: http://localhost:15672 (guest / guest)
+# Send over HTTP:  curl -XPOST localhost:8000/send -d '{"to":"a@example.com","template":"welcome","data":{"name":"Ann","login_url":"https://x"}}'
+# Or act as another microservice:  docker compose run --rm worker python -m services.run_examples
 services:
-  redis:
-    image: redis:7-alpine
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 20
   api:
     build: .
     command: python -m emailsvc.main api
     ports: ["8000:8000"]
     environment: &env
-      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/%2F
       DB_PATH: /data/email.db
     volumes: ["data:/data"]
-    depends_on: [redis]
+    depends_on: {rabbitmq: {condition: service_healthy}}
   worker:
     build: .
     command: python -m emailsvc.main worker
@@ -20,6 +27,6 @@ services:
       SES_RATE: "4.5"     # a bit under the SES limit (5/s in the fake)
       CHECK_DELAY: "30"   # seconds before checking an 'unknown' send
     volumes: ["data:/data"]
-    depends_on: [redis]
+    depends_on: {rabbitmq: {condition: service_healthy}}
 volumes:
   data:

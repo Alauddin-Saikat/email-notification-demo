@@ -11,12 +11,13 @@ from .ses_fake import (MessageRejected, SESTimeout, ServiceUnavailable,
 
 class Worker:
     def __init__(self, queue, store, ses, limiter, breaker, reconciler, clock,
-                 max_attempts=5, check_delay=300, rng=None,
+                 intake=None, max_attempts=5, check_delay=300, rng=None,
                  log=lambda *a, **k: None):
         self.queue, self.store, self.ses = queue, store, ses
         self.limiter, self.breaker, self.reconciler = limiter, breaker, reconciler
         self.clock, self.max_attempts, self.check_delay = clock, max_attempts, check_delay
         self.rng = rng or random.Random(0)
+        self.intake = intake
         self.log = log
 
     # -- loop ---------------------------------------------------------------
@@ -27,7 +28,9 @@ class Worker:
         job = self.queue.pop()
         if job is None:
             return False
-        if job["type"] == "check":
+        if job["type"] == "request":
+            self.intake.handle(job)         # a request from another microservice
+        elif job["type"] == "check":
             self.reconciler.check(job["id"])
         else:
             self.send(job["id"])
@@ -52,7 +55,7 @@ class Worker:
         self.store.start_attempt(mid)
         attempt = m["attempts"] + 1
         try:
-            self.ses.send(mid, m["to_addr"], m["subject"], m["body"])
+            self.ses.send(mid, m["to_addr"], m["subject"], m["body"], m["html"])
         except (ThrottlingError, ServiceUnavailable) as e:
             self.breaker.record_failure()
             self.log("ses_error", id=mid[:6], err=type(e).__name__, breaker=self.breaker.state)

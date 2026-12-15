@@ -1,9 +1,11 @@
-"""Wires everything together. Used by the demo, the tests and the Docker worker."""
+"""Wires the email microservice together. Used by the demo, the tests and Docker."""
 import random
 
 from .bounce import handle_sns
 from .breaker import CircuitBreaker
+from .client import EmailClient
 from .clock import SimClock
+from .intake import Intake
 from .queue import MemoryQueue
 from .ratelimiter import TokenBucket
 from .reconciler import Reconciler
@@ -26,9 +28,10 @@ class System:
         self.breaker = CircuitBreaker(self.clock, breaker_threshold, breaker_cooldown)
         self.reconciler = Reconciler(self.store, self.ses, self.queue, self.clock,
                                      max_attempts, log=self.log)
+        self.intake = Intake(self.store, self.queue, self.log)
         self.worker = Worker(self.queue, self.store, self.ses, self.limiter,
                              self.breaker, self.reconciler, self.clock,
-                             max_attempts, check_delay, random.Random(seed), self.log)
+                             self.intake, max_attempts, check_delay, random.Random(seed), self.log)
 
     def log(self, event, **kw):
         if self._log:
@@ -37,9 +40,13 @@ class System:
 
     def send(self, to, subject="Hello", body="...", kind="transactional"):
         """What the API does: store first (status queued), then enqueue."""
-        mid = self.store.create(to, subject, body, kind)
+        mid, _ = self.store.create(to, subject, body, kind)
         self.queue.push({"type": "send", "id": mid})
         return mid
+
+    def client(self, source):
+        """Client library for an example microservice (publishes to the broker)."""
+        return EmailClient(self.queue, source)
 
     def deliver_sns(self):
         """Pretend SNS posted SES notifications to our webhook."""
