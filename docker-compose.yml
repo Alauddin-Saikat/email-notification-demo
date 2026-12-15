@@ -1,0 +1,25 @@
+# docker compose up --build
+# then:  curl -XPOST localhost:8000/send -d '{"to":"a@example.com","subject":"Hi"}'
+services:
+  redis:
+    image: redis:7-alpine
+  api:
+    build: .
+    command: python -m emailsvc.main api
+    ports: ["8000:8000"]
+    environment: &env
+      REDIS_URL: redis://redis:6379/0
+      DB_PATH: /data/email.db
+    volumes: ["data:/data"]
+    depends_on: [redis]
+  worker:
+    build: .
+    command: python -m emailsvc.main worker
+    environment:
+      <<: *env
+      SES_RATE: "4.5"     # a bit under the SES limit (5/s in the fake)
+      CHECK_DELAY: "30"   # seconds before checking an 'unknown' send
+    volumes: ["data:/data"]
+    depends_on: [redis]
+volumes:
+  data:

@@ -1,0 +1,37 @@
+"""Docker entrypoint:  python -m emailsvc.main api | worker"""
+import os
+import sys
+import time
+
+import redis
+
+from .api import serve
+from .clock import Clock
+from .queue import RedisQueue
+from .store import Store
+from .system import System
+
+
+def main(role):
+    clock = Clock()
+    queue = RedisQueue(redis.Redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True))
+    store = Store(clock, os.environ.get("DB_PATH", "/data/email.db"))
+    if role == "api":
+        return serve(store, queue, int(os.environ.get("PORT", "8000")))
+    sysm = System(clock=clock, queue=queue, store=store,
+                  rate=float(os.environ.get("SES_RATE", "4.5")),
+                  check_delay=float(os.environ.get("CHECK_DELAY", "30")),
+                  log=lambda line: print(line, flush=True))
+    last_sweep = 0
+    while True:
+        did = sysm.worker.step()
+        sysm.deliver_sns()
+        if clock.now() - last_sweep > 60:
+            sysm.reconciler.sweep()
+            last_sweep = clock.now()
+        if not did:
+            time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
