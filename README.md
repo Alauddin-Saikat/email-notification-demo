@@ -11,6 +11,30 @@ broker has an in-memory twin so tests and the demo need no RabbitMQ.
 
 ![architecture](architecture.png)
 
+## Live demo commands
+
+```bash
+python3 demo.py services
+```
+
+```bash
+python3 demo.py burst
+```
+
+```bash
+python3 demo.py timeout
+```
+
+```bash
+python3 -m pytest -q
+```
+
+Real email (needs `.env`, see "Send a real email"):
+
+```bash
+python3 demo.py real --to alauddinsaikat71@gmail.com --name Saikat
+```
+
 ## How other services use it
 
 ```python
