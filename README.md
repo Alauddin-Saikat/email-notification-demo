@@ -45,7 +45,7 @@ pip install -r requirements.txt
 python demo.py              # all scenarios (simulated time, instant)
 python demo.py timeout      # one of: services burst outage timeout bounce dlq crash
 python demo.py services     # 3 microservices -> email service (templates, dedupe, rejects)
-python -m pytest -q         # 23 tests (RabbitMQ test auto-skips if no broker)
+python -m pytest -q         # 26 tests (RabbitMQ test auto-skips if no broker)
 docker compose up --build   # real RabbitMQ + API + worker
 docker compose run --rm worker python -m services.run_examples   # publish from "other services"
 curl localhost:8000/templates
@@ -54,6 +54,15 @@ curl localhost:8000/messages/<id>
 
 Magic addresses in the fake: `@bounce.test` hard-bounces, `@complain.test`
 complains, `@invalid.test` is rejected.
+
+## Send a real email (Gmail)
+
+1. Turn on 2-Step Verification, then create an app password at <https://myaccount.google.com/apppasswords>.
+2. `cp .env.example .env`, then put your address and the app password in `.env` (gitignored).
+3. `python demo.py real --to you@gmail.com --name You`
+
+`gmail_sender.py` has the same methods as `FakeSES`, so the worker, rate limiter and retries do not change.
+SMTP has no status lookup or bounce webhook, so after a timeout the reconciler uses its "cannot tell" rule.
 
 ## What each piece solves
 

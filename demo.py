@@ -2,11 +2,18 @@
 
     python demo.py            # all scenarios
     python demo.py burst      # one scenario: services | burst | outage | timeout | bounce | dlq | crash
+    python demo.py real --to you@example.com [--name Ann]   # send ONE real email (needs .env)
 
 Time is simulated (SimClock), so 10 minutes of waiting takes milliseconds.
 """
+import argparse
+import os
 import sys
+import time
 
+from emailsvc.clock import Clock
+from emailsvc.config import load_env, make_sender
+from emailsvc.queue import RabbitQueue
 from emailsvc.system import System
 from services.auth_service import AuthService
 from services.billing_service import BillingService
@@ -110,10 +117,50 @@ def crash():
     print("result:", s.store.counts(), "| delivered once:", s.ses.delivered.count(mid) == 1)
 
 
+def real(argv):
+    p = argparse.ArgumentParser(prog="demo.py real")
+    p.add_argument("--to", required=True)
+    p.add_argument("--name", default="there")
+    args = p.parse_args(argv)
+
+    load_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+    try:
+        sender = make_sender()
+    except ValueError as e:
+        sys.exit(str(e))
+    if sender is None:
+        sys.exit("No real provider. Copy .env.example to .env and fill it in (see README).")
+
+    url = os.environ.get("RABBITMQ_URL")          # unset -> in-memory broker
+    s = System(clock=Clock(), queue=RabbitQueue(url) if url else None,
+               ses=sender, check_delay=10, log=print)
+    AuthService(s.client("auth-service")).register(int(time.time()), args.name, args.to)
+
+    deadline = time.time() + 120
+    row = None
+    while time.time() < deadline:
+        busy = s.worker.step()
+        row = s.store.db.execute("SELECT status, last_error FROM messages").fetchone()
+        if row and row["status"] in ("sent", "failed", "dead", "suppressed", "skipped_unknown"):
+            break
+        if not busy:
+            if not row and not url:
+                break                              # request was rejected
+            time.sleep(0.2)
+
+    if row is None:
+        sys.exit("request rejected: " + "; ".join(j.get("error", "?") for j in s.queue.dead_jobs()))
+    print(f"status: {row['status']}" + ("" if row["status"] == "sent" else f"  ({row['last_error']})"))
+    if row["status"] != "sent":
+        sys.exit(1)
+
+
 SCENARIOS = dict(services=services, burst=burst, outage=outage, timeout=timeout, bounce=bounce, dlq=dlq, crash=crash)
 
 if __name__ == "__main__":
     pick = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if pick == "real":
+        sys.exit(real(sys.argv[2:]))
     for name, fn in SCENARIOS.items():
         if pick in ("all", name):
             fn()

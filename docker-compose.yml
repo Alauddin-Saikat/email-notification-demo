@@ -25,6 +25,9 @@ services:
     environment:
       <<: *env
       SES_RATE: "4.5"     # a bit under the SES limit (5/s in the fake)
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-fake}
+      GMAIL_USER: ${GMAIL_USER:-}
+      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
       CHECK_DELAY: "30"   # seconds before checking an 'unknown' send
     volumes: ["data:/data"]
     depends_on: {rabbitmq: {condition: service_healthy}}

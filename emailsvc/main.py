@@ -5,6 +5,7 @@ import time
 
 from .api import serve
 from .clock import Clock
+from .config import make_sender
 from .queue import RabbitQueue
 from .store import Store
 from .system import System
@@ -26,7 +27,7 @@ def main(role):
     store = Store(clock, os.environ.get("DB_PATH", "/data/email.db"))
     if role == "api":
         return serve(store, queue, int(os.environ.get("PORT", "8000")))
-    sysm = System(clock=clock, queue=queue, store=store,
+    sysm = System(clock=clock, queue=queue, store=store, ses=make_sender(),
                   rate=float(os.environ.get("SES_RATE", "4.5")),
                   check_delay=float(os.environ.get("CHECK_DELAY", "30")),
                   log=lambda line: print(line, flush=True))
